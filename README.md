@@ -32,7 +32,7 @@ NotebookLite 是一个面向 Windows 的轻量桌面记事/待办提醒工具：
 - `src/`：前端（`index.html`, `main.js`, `styles.css`，以及 `reminder.*`）
 - `src-tauri/`：后端（Rust + `tauri.conf.json` + `icons/`）
 
-## 使用教程（普通用户）
+## 使用教程
 1. 双击 `NotebookLite.exe` 启动。
 2. 点击右下角 `+` 或按 `Ctrl+Alt+A` 打开新增窗口。
 3. 填写内容与到期时间，点击“保存”。
