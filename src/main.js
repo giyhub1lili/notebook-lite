@@ -1,0 +1,593 @@
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function getTauri() {
+  return window.__TAURI__ || null;
+}
+
+function getInvoke() {
+  const t = getTauri();
+  if (!t) return null;
+  if (typeof t.invoke === "function") return t.invoke.bind(t);
+  if (t.tauri && typeof t.tauri.invoke === "function") return t.tauri.invoke.bind(t.tauri);
+  if (t.core && typeof t.core.invoke === "function") return t.core.invoke.bind(t.core);
+  return null;
+}
+
+function getListen() {
+  const t = getTauri();
+  if (!t) return null;
+  if (t.event && typeof t.event.listen === "function") return t.event.listen.bind(t.event);
+  return null;
+}
+
+let invoke = null;
+let listen = null;
+
+const state = {
+  notes: [],
+  config: null,
+  tab: "all",
+  priority: "all",
+  editingId: null,
+  showToday: false
+};
+
+const els = {
+  refreshBtn: document.getElementById("refreshBtn"),
+  settingsBtn: document.getElementById("settingsBtn"),
+
+  toggleTodayBtn: document.getElementById("toggleTodayBtn"),
+  todayPanel: document.getElementById("todayPanel"),
+
+  cardGrid: document.getElementById("cardGrid"),
+  listCount: document.getElementById("listCount"),
+
+  todayGrid: document.getElementById("todayGrid"),
+  todayCount: document.getElementById("todayCount"),
+
+  priorityFilter: document.getElementById("priorityFilter"),
+  filtersPanel: document.getElementById("filtersPanel"),
+
+  openAddBtn: document.getElementById("openAddBtn"),
+  addBackdrop: document.getElementById("addBackdrop"),
+  closeAddBtn: document.getElementById("closeAddBtn"),
+  addTitle: document.getElementById("addTitle"),
+
+  settingsBackdrop: document.getElementById("settingsBackdrop"),
+  closeSettingsBtn: document.getElementById("closeSettingsBtn"),
+
+  title: document.getElementById("title"),
+  content: document.getElementById("content"),
+  dueDate: document.getElementById("dueDate"),
+  dueTime: document.getElementById("dueTime"),
+  repeatHours: document.getElementById("repeatHours"),
+  repeatEnabled: document.getElementById("repeatEnabled"),
+  priority: document.getElementById("priority"),
+  tags: document.getElementById("tags"),
+  saveBtn: document.getElementById("saveBtn"),
+  clearBtn: document.getElementById("clearBtn"),
+  tauriHint: document.getElementById("tauriHint"),
+
+  storagePath: document.getElementById("storagePath"),
+  savePathBtn: document.getElementById("savePathBtn"),
+  storageHint: document.getElementById("storageHint"),
+  globalRepeat: document.getElementById("globalRepeat"),
+  completedHideHours: document.getElementById("completedHideHours"),
+  saveCompletedHideBtn: document.getElementById("saveCompletedHideBtn")
+};
+
+function nowMs() {
+  return Date.now();
+}
+
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+
+function dateKey(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function formatDate(ms) {
+  if (!ms) return "-";
+  return new Date(ms).toLocaleString();
+}
+
+function timeLeft(ms) {
+  if (!ms) return "-";
+  const diff = ms - nowMs();
+  const abs = Math.abs(diff);
+  const h = Math.floor(abs / 3600000);
+  const m = Math.floor((abs % 3600000) / 60000);
+  const str = `${h}h ${m}m`;
+  return diff >= 0 ? `剩余 ${str}` : `已超时 ${str}`;
+}
+
+function effectiveDueMs(note) {
+  return note.snooze_until_ms ?? note.due_at_ms;
+}
+
+function isCompleted(note) {
+  return note.status === "completed";
+}
+
+function isOverdue(note) {
+  return !isCompleted(note) && nowMs() >= effectiveDueMs(note);
+}
+
+function classify(note) {
+  if (isCompleted(note)) return "completed";
+  if (isOverdue(note)) return "overdue";
+  return "pending";
+}
+
+function lerp(a, b, t) {
+  return Math.round(a + (b - a) * t);
+}
+
+function progressRatio(note) {
+  const total = note.due_at_ms - note.created_at_ms;
+  if (total <= 0) return 1;
+  const elapsed = nowMs() - note.created_at_ms;
+  return Math.max(0, Math.min(1, elapsed / total));
+}
+
+function colorForRatio(r) {
+  const green = [34, 197, 94];
+  const yellow = [245, 158, 11];
+  const red = [239, 68, 68];
+  if (r <= 0.5) {
+    const t = r / 0.5;
+    const c = [lerp(green[0], yellow[0], t), lerp(green[1], yellow[1], t), lerp(green[2], yellow[2], t)];
+    return `rgb(${c.join(",")})`;
+  }
+  const t = (r - 0.5) / 0.5;
+  const c = [lerp(yellow[0], red[0], t), lerp(yellow[1], red[1], t), lerp(yellow[2], red[2], t)];
+  return `rgb(${c.join(",")})`;
+}
+
+function priorityTheme(priority) {
+  if (priority === "high") {
+    return { accent: "rgb(239, 68, 68)", tint: "rgba(239, 68, 68, 0.24)" };
+  }
+  if (priority === "low") {
+    return { accent: "rgb(59, 130, 246)", tint: "rgba(59, 130, 246, 0.18)" };
+  }
+  return { accent: "rgb(245, 158, 11)", tint: "rgba(245, 158, 11, 0.22)" };
+}
+
+function openBackdrop(backdropEl) {
+  backdropEl.classList.add("open");
+  backdropEl.setAttribute("aria-hidden", "false");
+}
+
+function closeBackdrop(backdropEl) {
+  backdropEl.classList.remove("open");
+  backdropEl.setAttribute("aria-hidden", "true");
+}
+
+function buildTimeOptions(stepMinutes = 5) {
+  const opts = [];
+  for (let h = 0; h < 24; h++) {
+    for (let m = 0; m < 60; m += stepMinutes) {
+      opts.push(`${pad2(h)}:${pad2(m)}`);
+    }
+  }
+  return opts;
+}
+
+function ensureTimeOptions() {
+  if (!els.dueTime) return;
+  if (els.dueTime.options.length > 0) return;
+  const options = buildTimeOptions(5);
+  for (const t of options) {
+    const o = document.createElement("option");
+    o.value = t;
+    o.textContent = t;
+    els.dueTime.appendChild(o);
+  }
+  els.dueTime.value = "09:00";
+}
+
+function clearForm() {
+  state.editingId = null;
+  els.addTitle.textContent = "新增记录";
+  els.saveBtn.textContent = "保存";
+
+  els.title.value = "";
+  els.content.value = "";
+  els.tags.value = "";
+  els.priority.value = "medium";
+  els.repeatHours.value = 5;
+  els.repeatEnabled.checked = true;
+
+  const today = new Date();
+  els.dueDate.value = `${today.getFullYear()}-${pad2(today.getMonth() + 1)}-${pad2(today.getDate())}`;
+  ensureTimeOptions();
+  els.dueTime.value = `${pad2(today.getHours())}:${pad2(Math.floor(today.getMinutes() / 5) * 5)}`;
+}
+
+function setFormFromNote(note) {
+  state.editingId = note.id;
+  els.addTitle.textContent = "修改记录";
+  els.saveBtn.textContent = "保存修改";
+
+  els.title.value = note.title || "";
+  els.content.value = note.content || "";
+  els.tags.value = (note.tags || []).join(",");
+  els.priority.value = note.priority || "medium";
+  els.repeatHours.value = note.repeat_interval_hours ?? 5;
+  els.repeatEnabled.checked = !!note.repeat_enabled;
+
+  const due = new Date(note.due_at_ms);
+  els.dueDate.value = `${due.getFullYear()}-${pad2(due.getMonth() + 1)}-${pad2(due.getDate())}`;
+  ensureTimeOptions();
+  els.dueTime.value = `${pad2(due.getHours())}:${pad2(due.getMinutes())}`;
+  if (!Array.from(els.dueTime.options).some((o) => o.value === els.dueTime.value)) {
+    // If minutes is not on 5-min grid, snap.
+    const snapped = `${pad2(due.getHours())}:${pad2(Math.floor(due.getMinutes() / 5) * 5)}`;
+    els.dueTime.value = snapped;
+  }
+}
+
+function filteredByPriority(notes) {
+  if (state.priority === "all") return notes;
+  return notes.filter((n) => (n.priority || "medium") === state.priority);
+}
+
+function sortByDueAsc(notes) {
+  return notes.slice().sort((a, b) => effectiveDueMs(a) - effectiveDueMs(b));
+}
+
+function renderCard(note) {
+  const ratio = progressRatio(note);
+  const theme = priorityTheme(note.priority || "medium");
+  const status = classify(note);
+  const progressColor = isCompleted(note) ? "rgb(148, 163, 184)" : colorForRatio(ratio);
+  const tags = (note.tags || []).map((t) => `<span class="tag">${t}</span>`).join("");
+  const priorityLabel = note.priority === "high" ? "高" : note.priority === "low" ? "低" : "中";
+
+  const pills = [];
+  if (status === "overdue") pills.push(`<span class="status-pill" style="border-color: rgba(239,68,68,0.35)">已超时</span>`);
+  if (status === "pending") pills.push(`<span class="status-pill">进行中</span>`);
+  if (status === "completed") pills.push(`<span class="status-pill">已完成</span>`);
+
+  const actions = [];
+  actions.push(`<button class="btn ghost" data-action="edit" data-id="${note.id}">修改</button>`);
+  if (status !== "completed") {
+    actions.unshift(`<button class="btn" data-action="complete" data-id="${note.id}">完成</button>`);
+    actions.unshift(`<button class="btn ghost" data-action="snooze" data-id="${note.id}">延迟1小时</button>`);
+  }
+
+  return `
+    <div class="card" style="--accent:${theme.accent}; --tint:${theme.tint}">
+      <h3>${note.title || "未命名记录"}</h3>
+      <p>${note.content || ""}</p>
+      <div class="meta">
+        <span>到期：${formatDate(note.due_at_ms)}</span>
+        <span>${timeLeft(effectiveDueMs(note))}</span>
+        <span>重要：${priorityLabel}</span>
+      </div>
+      <div class="progress"><span style="width:${Math.round(ratio * 100)}%; background:${progressColor}"></span></div>
+      <div class="tags">${tags}</div>
+      <div class="card-actions">
+        ${pills.join("")}
+        ${actions.join("")}
+      </div>
+    </div>
+  `;
+}
+
+function render() {
+  const all = filteredByPriority(state.notes || []);
+
+  if (els.toggleTodayBtn) els.toggleTodayBtn.classList.toggle("active", !!state.showToday);
+  if (els.todayPanel) els.todayPanel.classList.toggle("is-hidden", !state.showToday);
+
+  if (state.showToday) {
+    const todayKey = dateKey(nowMs());
+    const today = sortByDueAsc(
+      all.filter((n) => {
+        const status = classify(n);
+        if (status !== "pending" && status !== "overdue") return false;
+        return dateKey(effectiveDueMs(n)) === todayKey;
+      })
+    );
+
+    els.todayCount.textContent = today.length ? `共 ${today.length} 条` : "暂无";
+    els.todayGrid.innerHTML = today.length ? today.map(renderCard).join("") : `<div class="notice">今天暂无需要完成的记录。</div>`;
+  }
+
+  let list = all;
+  if (state.tab === "pending") list = all.filter((n) => classify(n) === "pending");
+  if (state.tab === "overdue") list = all.filter((n) => classify(n) === "overdue");
+  if (state.tab === "completed") list = all.filter((n) => classify(n) === "completed");
+  list = sortByDueAsc(list);
+
+  const completedCount = all.filter((n) => isCompleted(n)).length;
+  els.listCount.textContent = `共 ${list.length} 条（已完成总数 ${completedCount}）`;
+
+  els.cardGrid.innerHTML = list.map(renderCard).join("");
+
+  if (state.config) {
+    els.storagePath.value = state.config.storage_path || "";
+    els.storageHint.textContent = `当前：${state.config.storage_path || ""}`;
+    els.globalRepeat.checked = !!state.config.global_repeat_enabled;
+    els.completedHideHours.value = String(state.config.completed_hide_after_hours ?? 72);
+  }
+}
+
+async function loadAll() {
+  if (!invoke) {
+    els.tauriHint.textContent = "Tauri API 未就绪：如果你是用 exe 打开的，请稍等 1-2 秒或重启应用。";
+    return;
+  }
+  try {
+    const [notes, config] = await Promise.all([invoke("get_notes"), invoke("get_config")]);
+    state.notes = notes || [];
+    state.config = config || null;
+    els.tauriHint.textContent = "";
+    render();
+  } catch (err) {
+    console.error(err);
+    alert(`加载失败：${String(err)}`);
+  }
+}
+
+function dueAtMsFromInputs() {
+  const d = (els.dueDate.value || "").trim();
+  const t = (els.dueTime.value || "").trim();
+  if (!d) throw new Error("请选择日期");
+  if (!t) throw new Error("请选择时间");
+  const ms = new Date(`${d}T${t}:00`).getTime();
+  if (Number.isNaN(ms)) throw new Error("日期/时间无效");
+  return ms;
+}
+
+async function saveNote() {
+  if (!invoke) {
+    alert("Tauri API 不可用，无法保存。");
+    return;
+  }
+
+  const content = els.content.value.trim();
+  if (!content) {
+    alert("请填写内容");
+    return;
+  }
+
+  let dueAtMs = 0;
+  try {
+    dueAtMs = dueAtMsFromInputs();
+  } catch (e) {
+    alert(String(e.message || e));
+    return;
+  }
+
+  const input = {
+    title: els.title.value.trim(),
+    content,
+    due_at_ms: dueAtMs,
+    priority: els.priority.value,
+    tags: els.tags.value.split(",").map((x) => x.trim()).filter(Boolean),
+    repeat_enabled: els.repeatEnabled.checked,
+    repeat_interval_hours: Number(els.repeatHours.value || 5)
+  };
+
+  try {
+    if (state.editingId) {
+      const updated = await invoke("update_note", { id: state.editingId, input });
+      state.notes = state.notes.map((n) => (n.id === updated.id ? updated : n));
+    } else {
+      const newNote = await invoke("add_note", { input });
+      state.notes.unshift(newNote);
+    }
+    render();
+    clearForm();
+    closeBackdrop(els.addBackdrop);
+  } catch (err) {
+    console.error(err);
+    alert(`保存失败：${String(err)}`);
+  }
+}
+
+async function savePath() {
+  if (!invoke) return;
+  const path = els.storagePath.value.trim();
+  if (!path) {
+    alert("请输入存储路径");
+    return;
+  }
+  try {
+    const config = await invoke("set_storage_path", { path });
+    state.config = config;
+    render();
+  } catch (err) {
+    console.error(err);
+    alert(`保存路径失败：${String(err)}`);
+  }
+}
+
+async function toggleGlobalRepeat() {
+  if (!invoke) return;
+  try {
+    const config = await invoke("set_global_repeat", { enabled: els.globalRepeat.checked });
+    state.config = config;
+    render();
+  } catch (err) {
+    console.error(err);
+    alert(`切换失败：${String(err)}`);
+  }
+}
+
+async function saveCompletedHide() {
+  if (!invoke) return;
+  const hours = Number(els.completedHideHours.value || 0);
+  if (Number.isNaN(hours) || hours < 0) {
+    alert("请输入有效的小时数（>=0）");
+    return;
+  }
+  try {
+    const config = await invoke("set_completed_hide_after_hours", { hours });
+    state.config = config;
+    await loadAll();
+  } catch (err) {
+    console.error(err);
+    alert(`保存失败：${String(err)}`);
+  }
+}
+
+async function completeNote(id) {
+  if (!invoke) return;
+  try {
+    await invoke("complete_note", { id });
+    await loadAll();
+  } catch (err) {
+    console.error(err);
+    alert(`完成失败：${String(err)}`);
+  }
+}
+
+async function snoozeNote(id, hours = 1) {
+  if (!invoke) return;
+  try {
+    await invoke("snooze_note", { id, hours });
+    await loadAll();
+  } catch (err) {
+    console.error(err);
+    alert(`延迟失败：${String(err)}`);
+  }
+}
+
+function onCardAction(e) {
+  const target = e.target;
+  if (!(target instanceof HTMLElement)) return;
+  const action = target.dataset.action;
+  const id = target.dataset.id;
+  if (!action || !id) return;
+
+  if (action === "complete") completeNote(id);
+  if (action === "snooze") snoozeNote(id, 1);
+  if (action === "edit") {
+    const note = (state.notes || []).find((n) => n.id === id);
+    if (!note) return;
+    setFormFromNote(note);
+    openBackdrop(els.addBackdrop);
+    setTimeout(() => els.content.focus(), 0);
+  }
+}
+
+function wireFilters() {
+  els.filtersPanel.addEventListener("click", (e) => {
+    const target = e.target;
+    if (!(target instanceof HTMLElement)) return;
+    if (!target.classList.contains("tab")) return;
+    const tab = target.dataset.tab;
+    if (!tab) return;
+    state.tab = tab;
+    for (const btn of els.filtersPanel.querySelectorAll(".tab")) {
+      btn.classList.toggle("active", btn === target);
+    }
+    render();
+  });
+
+  els.priorityFilter.addEventListener("change", () => {
+    state.priority = els.priorityFilter.value;
+    render();
+  });
+}
+
+function wireUi() {
+  els.refreshBtn.addEventListener("click", loadAll);
+  els.settingsBtn.addEventListener("click", () => openBackdrop(els.settingsBackdrop));
+
+  if (els.toggleTodayBtn) {
+    els.toggleTodayBtn.addEventListener("click", () => {
+      state.showToday = !state.showToday;
+      render();
+    });
+  }
+
+  els.openAddBtn.addEventListener("click", () => {
+    clearForm();
+    openBackdrop(els.addBackdrop);
+    setTimeout(() => els.content.focus(), 0);
+  });
+
+  els.closeAddBtn.addEventListener("click", () => closeBackdrop(els.addBackdrop));
+  els.closeSettingsBtn.addEventListener("click", () => closeBackdrop(els.settingsBackdrop));
+
+  els.addBackdrop.addEventListener("click", (e) => {
+    if (e.target === els.addBackdrop) closeBackdrop(els.addBackdrop);
+  });
+  els.settingsBackdrop.addEventListener("click", (e) => {
+    if (e.target === els.settingsBackdrop) closeBackdrop(els.settingsBackdrop);
+  });
+
+  els.saveBtn.addEventListener("click", saveNote);
+  els.clearBtn.addEventListener("click", clearForm);
+
+  els.savePathBtn.addEventListener("click", savePath);
+  els.globalRepeat.addEventListener("change", toggleGlobalRepeat);
+  els.saveCompletedHideBtn.addEventListener("click", saveCompletedHide);
+
+  els.cardGrid.addEventListener("click", onCardAction);
+  els.todayGrid.addEventListener("click", onCardAction);
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closeBackdrop(els.addBackdrop);
+      closeBackdrop(els.settingsBackdrop);
+    }
+  });
+
+  wireFilters();
+}
+
+async function bootstrap() {
+  ensureTimeOptions();
+  wireUi();
+  clearForm();
+
+  for (let i = 0; i < 40; i++) {
+    if (getTauri()) break;
+    await sleep(50);
+  }
+
+  invoke = getInvoke();
+  listen = getListen();
+
+  if (!invoke) {
+    els.tauriHint.textContent =
+      "Tauri API 不可用。请确认你运行的是 NotebookLite.exe（不是用浏览器打开 html），然后重启应用。";
+    console.error("Tauri API not available", window.__TAURI__);
+    return;
+  }
+
+  if (listen) {
+    listen("reminder", (event) => {
+      const note = event.payload;
+      if (!note) return;
+      state.notes = state.notes.map((n) => (n.id === note.id ? note : n));
+      render();
+    });
+
+    listen("open_add", () => {
+      clearForm();
+      openBackdrop(els.addBackdrop);
+      setTimeout(() => els.content.focus(), 0);
+    });
+
+    listen("toggle_today", () => {
+      state.showToday = !state.showToday;
+      render();
+    });
+  }
+
+  await loadAll();
+}
+
+bootstrap();

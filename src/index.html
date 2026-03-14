@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>记事本提醒</title>
+  <link rel="icon" href="./favicon.ico" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="mark">N</div>
+      <div class="titles">
+        <div class="name">NotebookLite</div>
+        <div class="sub">快捷键：Ctrl+Alt+N 显示/隐藏，Ctrl+Alt+A 新增，Ctrl+Alt+T 今天要完成</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button id="refreshBtn" class="btn ghost" title="刷新">刷新</button>
+      <button id="settingsBtn" class="btn ghost" title="设置">设置</button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <section class="panel" id="filtersPanel">
+      <div class="filters">
+        <div class="tabs" role="tablist" aria-label="视图">
+          <button class="tab active" data-tab="all" type="button">全部</button>
+          <button class="tab" data-tab="pending" type="button">进行中</button>
+          <button class="tab" data-tab="overdue" type="button">已超时</button>
+          <button class="tab" data-tab="completed" type="button">已完成</button>
+        </div>
+        <div class="filters-right">
+          <button id="toggleTodayBtn" class="btn ghost" type="button" title="今天要完成">今天</button>
+          <label class="sr" for="priorityFilter">重要程度</label>
+          <select id="priorityFilter">
+            <option value="all" selected>重要程度：全部</option>
+            <option value="high">重要程度：高</option>
+            <option value="medium">重要程度：中</option>
+            <option value="low">重要程度：低</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel is-hidden" id="todayPanel">
+      <div class="panel-head">
+        <div class="panel-title">今天要完成</div>
+        <div class="panel-meta" id="todayCount"></div>
+      </div>
+      <div class="card-grid" id="todayGrid"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">记录</div>
+        <div class="panel-meta" id="listCount"></div>
+      </div>
+      <div class="card-grid" id="cardGrid"></div>
+    </section>
+  </main>
+
+  <button class="fab" id="openAddBtn" title="新增">+</button>
+
+  <div class="backdrop" id="addBackdrop" aria-hidden="true">
+    <div class="modal">
+      <div class="modal-head">
+        <div class="modal-title" id="addTitle">新增记录</div>
+        <button id="closeAddBtn" class="btn ghost">关闭</button>
+      </div>
+
+      <div class="form-row">
+        <div>
+          <label for="title">标题</label>
+          <input id="title" type="text" placeholder="可选" />
+        </div>
+        <div>
+          <label for="priority">优先级</label>
+          <select id="priority">
+            <option value="low">低</option>
+            <option value="medium" selected>中</option>
+            <option value="high">高</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="content">内容</label>
+        <textarea id="content" placeholder="输入要记录的文本..."></textarea>
+      </div>
+
+      <div class="form-row">
+        <div>
+          <label for="dueDate">日期</label>
+          <input id="dueDate" type="date" />
+        </div>
+        <div>
+          <label for="dueTime">时间</label>
+          <select id="dueTime"></select>
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div>
+          <label for="tags">标签（逗号分隔）</label>
+          <input id="tags" type="text" placeholder="工作,生活" />
+        </div>
+        <div class="inline">
+          <input id="repeatEnabled" type="checkbox" checked />
+          <label for="repeatEnabled">开启重复提醒</label>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="repeatHours">重复间隔（小时）</label>
+        <input id="repeatHours" type="number" min="1" max="168" value="5" />
+      </div>
+
+      <div class="modal-actions">
+        <button id="saveBtn" class="btn primary">保存</button>
+        <button id="clearBtn" class="btn">清空</button>
+      </div>
+
+      <div class="notice" id="tauriHint"></div>
+    </div>
+  </div>
+
+  <div class="backdrop" id="settingsBackdrop" aria-hidden="true">
+    <div class="modal">
+      <div class="modal-head">
+        <div class="modal-title">设置</div>
+        <button id="closeSettingsBtn" class="btn ghost">关闭</button>
+      </div>
+
+      <div class="field">
+        <label for="storagePath">存储路径</label>
+        <div class="row">
+          <input id="storagePath" type="text" placeholder="例如：E:\\NotebookLite\\notes.json" />
+          <button id="savePathBtn" class="btn">保存</button>
+        </div>
+        <div class="notice" id="storageHint"></div>
+      </div>
+
+      <div class="field">
+        <div class="inline">
+          <input id="globalRepeat" type="checkbox" checked />
+          <label for="globalRepeat">全局重复提醒开关</label>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="completedHideHours">已完成自动隐藏（小时）</label>
+        <div class="row">
+          <input id="completedHideHours" type="number" min="0" max="8760" />
+          <button id="saveCompletedHideBtn" class="btn">保存</button>
+        </div>
+        <div class="notice">到期并完成的记录超过该时间后将不再显示，但仍保存在文件中。</div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

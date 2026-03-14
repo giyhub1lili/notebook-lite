@@ -1,0 +1,49 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::models::{Config, Note};
+
+pub fn default_storage_path() -> PathBuf {
+  if Path::new("E:\\\\").exists() {
+    return PathBuf::from("E:\\\\NotebookLite\\\\notes.json");
+  }
+  PathBuf::from("notes.json")
+}
+
+pub fn load_config(path: &Path) -> Config {
+  if let Ok(text) = fs::read_to_string(path) {
+    if let Ok(cfg) = serde_json::from_str::<Config>(&text) {
+      return cfg;
+    }
+  }
+  Config::default()
+}
+
+pub fn save_config(path: &Path, config: &Config) -> Result<(), String> {
+  if let Some(parent) = path.parent() {
+    if !parent.exists() {
+      fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+  }
+  let text = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
+  fs::write(path, text).map_err(|e| e.to_string())
+}
+
+pub fn load_notes(path: &Path) -> Vec<Note> {
+  if let Ok(text) = fs::read_to_string(path) {
+    if let Ok(notes) = serde_json::from_str::<Vec<Note>>(&text) {
+      return notes;
+    }
+  }
+  Vec::new()
+}
+
+pub fn save_notes(path: &Path, notes: &Vec<Note>) -> Result<(), String> {
+  if let Some(parent) = path.parent() {
+    if !parent.exists() {
+      fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+  }
+  let text = serde_json::to_string_pretty(notes).map_err(|e| e.to_string())?;
+  fs::write(path, text).map_err(|e| e.to_string())
+}

@@ -1,0 +1,49 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Note {
+  pub id: String,
+  pub title: String,
+  pub content: String,
+  pub created_at_ms: i64,
+  pub due_at_ms: i64,
+  pub repeat_enabled: bool,
+  pub repeat_interval_hours: i64,
+  pub status: String,
+  pub priority: String,
+  pub tags: Vec<String>,
+  pub snooze_until_ms: Option<i64>,
+  pub last_reminded_at_ms: Option<i64>,
+  pub completed_at_ms: Option<i64>
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteInput {
+  pub title: String,
+  pub content: String,
+  pub due_at_ms: i64,
+  pub repeat_enabled: bool,
+  pub repeat_interval_hours: i64,
+  pub priority: String,
+  pub tags: Vec<String>
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+  pub storage_path: String,
+  pub global_repeat_enabled: bool,
+  pub default_repeat_interval_hours: i64,
+  pub completed_hide_after_hours: i64
+}
+
+impl Default for Config {
+  fn default() -> Self {
+    Self {
+      storage_path: String::new(),
+      global_repeat_enabled: true,
+      default_repeat_interval_hours: 5,
+      completed_hide_after_hours: 72
+    }
+  }
+}

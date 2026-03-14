@@ -1,0 +1,36 @@
+{
+  "build": {
+    "beforeBuildCommand": "",
+    "beforeDevCommand": "",
+    "devPath": "../src/index.html",
+    "distDir": "../src",
+    "withGlobalTauri": true
+  },
+  "package": {
+    "productName": "NotebookLite",
+    "version": "0.1.0"
+  },
+  "tauri": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "记事本提醒",
+        "width": 900,
+        "height": 700,
+        "resizable": true,
+        "url": "index.html"
+      }
+    ],
+    "allowlist": {
+      "all": true
+    },
+    "bundle": {
+      "active": true,
+      "identifier": "com.notebook.lite",
+      "icon": [
+        "icons/icon.ico",
+        "icons/icon.png"
+      ]
+    }
+  }
+}
