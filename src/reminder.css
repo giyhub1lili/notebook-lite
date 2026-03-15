@@ -58,6 +58,24 @@ p {
   white-space: pre-wrap;
 }
 
+.img-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin: 6px 0 10px 0;
+}
+
+.img-row:empty { display: none; }
+
+.img-row img {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: 12px;
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  box-shadow: 0 10px 20px rgba(15, 23, 42, 0.12);
+}
+
 .meta {
   font-size: 12px;
   color: var(--muted);

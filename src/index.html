@@ -90,6 +90,20 @@
         <textarea id="content" placeholder="输入要记录的文本..."></textarea>
       </div>
 
+      <div class="field">
+        <div class="row">
+          <div>
+            <label>图片（可选）</label>
+            <div class="notice">可添加多张，保存后会复制到存储目录下的 <code>images/</code>。</div>
+          </div>
+          <div class="row-actions">
+            <button id="pickImagesBtn" class="btn" type="button">选择图片</button>
+            <button id="clearImagesBtn" class="btn ghost" type="button">清空</button>
+          </div>
+        </div>
+        <div class="img-grid form" id="formImages"></div>
+      </div>
+
       <div class="form-row">
         <div>
           <label for="dueDate">日期</label>
@@ -156,6 +170,23 @@
           <button id="saveCompletedHideBtn" class="btn">保存</button>
         </div>
         <div class="notice">到期并完成的记录超过该时间后将不再显示，但仍保存在文件中。</div>
+      </div>
+
+      <div class="field">
+        <div class="panel-title" style="margin-bottom:6px;">飞书推送（群机器人 Webhook）</div>
+        <div class="inline" style="padding-top:6px;">
+          <input id="feishuEnabled" type="checkbox" />
+          <label for="feishuEnabled">开启飞书推送</label>
+        </div>
+        <label for="feishuWebhook">Webhook URL</label>
+        <div class="row">
+          <input id="feishuWebhook" type="text" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
+          <button id="saveFeishuBtn" class="btn">保存</button>
+        </div>
+        <div class="notice">
+          建议在飞书机器人安全设置里使用“关键词”，关键词填 <code>NotebookLite</code>（本应用消息会包含该词）。
+          请妥善保管 Webhook，不要上传到公开仓库。
+        </div>
       </div>
     </div>
   </div>

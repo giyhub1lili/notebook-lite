@@ -22,16 +22,42 @@ function getListen() {
   return null;
 }
 
+function getDialogOpen() {
+  const t = getTauri();
+  if (!t) return null;
+  if (t.dialog && typeof t.dialog.open === "function") return t.dialog.open.bind(t.dialog);
+  return null;
+}
+
+function getConvertFileSrc() {
+  const t = getTauri();
+  if (!t) return null;
+  if (t.tauri && typeof t.tauri.convertFileSrc === "function") return t.tauri.convertFileSrc.bind(t.tauri);
+  if (t.core && typeof t.core.convertFileSrc === "function") return t.core.convertFileSrc.bind(t.core);
+  return null;
+}
+
+function getFsReadBinaryFile() {
+  const t = getTauri();
+  if (!t) return null;
+  if (t.fs && typeof t.fs.readBinaryFile === "function") return t.fs.readBinaryFile.bind(t.fs);
+  return null;
+}
+
 let invoke = null;
 let listen = null;
 
 const state = {
   notes: [],
   config: null,
+  notesDir: "",
   tab: "all",
   priority: "all",
   editingId: null,
-  showToday: false
+  showToday: false,
+  formImages: [],
+  imageCache: new Map(),
+  _preloadingFormImages: false
 };
 
 const els = {
@@ -60,6 +86,9 @@ const els = {
 
   title: document.getElementById("title"),
   content: document.getElementById("content"),
+  pickImagesBtn: document.getElementById("pickImagesBtn"),
+  clearImagesBtn: document.getElementById("clearImagesBtn"),
+  formImages: document.getElementById("formImages"),
   dueDate: document.getElementById("dueDate"),
   dueTime: document.getElementById("dueTime"),
   repeatHours: document.getElementById("repeatHours"),
@@ -75,7 +104,11 @@ const els = {
   storageHint: document.getElementById("storageHint"),
   globalRepeat: document.getElementById("globalRepeat"),
   completedHideHours: document.getElementById("completedHideHours"),
-  saveCompletedHideBtn: document.getElementById("saveCompletedHideBtn")
+  saveCompletedHideBtn: document.getElementById("saveCompletedHideBtn"),
+
+  feishuEnabled: document.getElementById("feishuEnabled"),
+  feishuWebhook: document.getElementById("feishuWebhook"),
+  saveFeishuBtn: document.getElementById("saveFeishuBtn")
 };
 
 function nowMs() {
@@ -122,6 +155,66 @@ function classify(note) {
   if (isCompleted(note)) return "completed";
   if (isOverdue(note)) return "overdue";
   return "pending";
+}
+
+function isAbsPath(p) {
+  return /^[a-zA-Z]:[\\/]/.test(p) || p.startsWith("\\\\");
+}
+
+function imageAbsPath(p) {
+  if (!p) return "";
+  if (isAbsPath(p)) return p;
+  const base = (state.notesDir || "").replace(/[\\\/]+$/, "");
+  if (!base) return p;
+  const rel = String(p).replace(/\//g, "\\");
+  return `${base}\\${rel}`;
+}
+
+function fileSrcForImage(p) {
+  const cached = state.imageCache.get(p);
+  if (cached) return cached;
+  // We intentionally avoid relying on convertFileSrc here because it can be blocked by CSP/protocol.
+  // Images are preloaded into `imageCache` (data: url or blob: url) via backend/fs.
+  return "";
+}
+
+async function preloadImagePaths(paths) {
+  const readBinaryFile = getFsReadBinaryFile();
+  const toLoad = (paths || []).filter((p) => p && !state.imageCache.has(p));
+  if (!toLoad.length) return;
+
+  // Prefer backend data-url (bypasses Tauri fs scope/CSP/protocol issues).
+  if (invoke) {
+    try {
+      const res = await invoke("read_images_data_urls", { paths: toLoad });
+      for (const item of res || []) {
+        if (!item || !item.path || !item.data_url) continue;
+        state.imageCache.set(item.path, item.data_url);
+      }
+      return;
+    } catch (e) {
+      console.warn("read_images_data_urls failed; fallback to fs.readBinaryFile", e);
+    }
+  }
+
+  if (!readBinaryFile) return;
+
+  await Promise.all(
+    toLoad.map(async (p) => {
+      try {
+        const abs = imageAbsPath(p);
+        const bytes = await readBinaryFile(abs);
+        // bytes can be Uint8Array or ArrayBuffer depending on runtime
+        const u8 = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : new Uint8Array(bytes);
+        const blob = new Blob([u8]);
+        const url = URL.createObjectURL(blob);
+        state.imageCache.set(p, url);
+      } catch (e) {
+        // Ignore unreadable images (moved/deleted).
+        console.warn("preload image failed", p, e);
+      }
+    })
+  );
 }
 
 function lerp(a, b, t) {
@@ -203,6 +296,8 @@ function clearForm() {
   els.priority.value = "medium";
   els.repeatHours.value = 5;
   els.repeatEnabled.checked = true;
+  state.formImages = [];
+  renderFormImages();
 
   const today = new Date();
   els.dueDate.value = `${today.getFullYear()}-${pad2(today.getMonth() + 1)}-${pad2(today.getDate())}`;
@@ -221,6 +316,8 @@ function setFormFromNote(note) {
   els.priority.value = note.priority || "medium";
   els.repeatHours.value = note.repeat_interval_hours ?? 5;
   els.repeatEnabled.checked = !!note.repeat_enabled;
+  state.formImages = Array.isArray(note.images) ? note.images.slice() : [];
+  renderFormImages();
 
   const due = new Date(note.due_at_ms);
   els.dueDate.value = `${due.getFullYear()}-${pad2(due.getMonth() + 1)}-${pad2(due.getDate())}`;
@@ -231,6 +328,35 @@ function setFormFromNote(note) {
     const snapped = `${pad2(due.getHours())}:${pad2(Math.floor(due.getMinutes() / 5) * 5)}`;
     els.dueTime.value = snapped;
   }
+}
+
+function renderFormImages() {
+  if (!els.formImages) return;
+  const imgs = state.formImages || [];
+  const missing = imgs.filter((p) => p && !state.imageCache.has(p));
+  if (missing.length && !state._preloadingFormImages) {
+    state._preloadingFormImages = true;
+    preloadImagePaths(missing)
+      .then(() => {
+        state._preloadingFormImages = false;
+        renderFormImages();
+      })
+      .catch(() => {
+        state._preloadingFormImages = false;
+      });
+  }
+
+  if (!imgs.length) {
+    els.formImages.innerHTML = `<div class="notice">未添加图片</div>`;
+    return;
+  }
+  els.formImages.innerHTML = imgs
+    .map((p, idx) => {
+      const src = fileSrcForImage(p);
+      const img = src ? `<img src="${src}" alt="图片${idx + 1}" loading="lazy" />` : `<div class="notice">图片</div>`;
+      return `<div class="img-thumb">${img}<button class="img-remove" data-action="remove_image" data-idx="${idx}" type="button">×</button></div>`;
+    })
+    .join("");
 }
 
 function filteredByPriority(notes) {
@@ -249,6 +375,15 @@ function renderCard(note) {
   const progressColor = isCompleted(note) ? "rgb(148, 163, 184)" : colorForRatio(ratio);
   const tags = (note.tags || []).map((t) => `<span class="tag">${t}</span>`).join("");
   const priorityLabel = note.priority === "high" ? "高" : note.priority === "low" ? "低" : "中";
+  const images = (note.images || [])
+    .slice(0, 6)
+    .map((p, idx) => {
+      const src = fileSrcForImage(p);
+      if (!src) return "";
+      return `<div class="img-thumb"><img src="${src}" alt="图片${idx + 1}" loading="lazy" /></div>`;
+    })
+    .join("");
+  const imagesBlock = images ? `<div class="img-grid">${images}</div>` : "";
 
   const pills = [];
   if (status === "overdue") pills.push(`<span class="status-pill" style="border-color: rgba(239,68,68,0.35)">已超时</span>`);
@@ -266,6 +401,7 @@ function renderCard(note) {
     <div class="card" style="--accent:${theme.accent}; --tint:${theme.tint}">
       <h3>${note.title || "未命名记录"}</h3>
       <p>${note.content || ""}</p>
+      ${imagesBlock}
       <div class="meta">
         <span>到期：${formatDate(note.due_at_ms)}</span>
         <span>${timeLeft(effectiveDueMs(note))}</span>
@@ -317,6 +453,8 @@ function render() {
     els.storageHint.textContent = `当前：${state.config.storage_path || ""}`;
     els.globalRepeat.checked = !!state.config.global_repeat_enabled;
     els.completedHideHours.value = String(state.config.completed_hide_after_hours ?? 72);
+    if (els.feishuEnabled) els.feishuEnabled.checked = !!state.config.feishu_push_enabled;
+    if (els.feishuWebhook) els.feishuWebhook.value = state.config.feishu_webhook_url || "";
   }
 }
 
@@ -326,14 +464,71 @@ async function loadAll() {
     return;
   }
   try {
-    const [notes, config] = await Promise.all([invoke("get_notes"), invoke("get_config")]);
+    const [notes, config, notesDir] = await Promise.all([
+      invoke("get_notes"),
+      invoke("get_config"),
+      invoke("get_notes_dir")
+    ]);
     state.notes = notes || [];
     state.config = config || null;
+    state.notesDir = notesDir || "";
     els.tauriHint.textContent = "";
+    render();
+    // Preload images so thumbnails work even if convertFileSrc is blocked by CSP/protocol quirks.
+    const paths = [];
+    for (const n of state.notes) {
+      for (const p of n.images || []) paths.push(p);
+    }
+    await preloadImagePaths(paths);
     render();
   } catch (err) {
     console.error(err);
     alert(`加载失败：${String(err)}`);
+  }
+}
+
+function uniqStrings(list) {
+  const out = [];
+  const seen = new Set();
+  for (const x of list || []) {
+    if (!x) continue;
+    const k = String(x);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(k);
+  }
+  return out;
+}
+
+async function pickImages() {
+  if (!invoke) {
+    alert("Tauri API 不可用，无法选择图片。");
+    return;
+  }
+  const open = getDialogOpen();
+  if (!open) {
+    alert("无法打开文件选择器：Tauri dialog API 不可用。");
+    return;
+  }
+
+  try {
+    const selected = await open({
+      multiple: true,
+      filters: [
+        { name: "Images", extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg"] }
+      ]
+    });
+
+    const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
+    if (!paths.length) return;
+
+    const stored = await invoke("import_images", { paths });
+    state.formImages = uniqStrings([...(state.formImages || []), ...(stored || [])]);
+    await preloadImagePaths(stored || []);
+    renderFormImages();
+  } catch (err) {
+    console.error(err);
+    alert(`导入图片失败：${String(err)}`);
   }
 }
 
@@ -373,6 +568,7 @@ async function saveNote() {
     due_at_ms: dueAtMs,
     priority: els.priority.value,
     tags: els.tags.value.split(",").map((x) => x.trim()).filter(Boolean),
+    images: (state.formImages || []).slice(),
     repeat_enabled: els.repeatEnabled.checked,
     repeat_interval_hours: Number(els.repeatHours.value || 5)
   };
@@ -404,6 +600,21 @@ async function savePath() {
   try {
     const config = await invoke("set_storage_path", { path });
     state.config = config;
+    try {
+      state.notesDir = (await invoke("get_notes_dir")) || "";
+    } catch (_) {
+      state.notesDir = "";
+    }
+    // Reset image cache because base directory may have changed.
+    for (const url of state.imageCache.values()) {
+      try { URL.revokeObjectURL(url); } catch (_) {}
+    }
+    state.imageCache.clear();
+    const pathsToLoad = [];
+    for (const n of state.notes || []) {
+      for (const p of n.images || []) pathsToLoad.push(p);
+    }
+    await preloadImagePaths(pathsToLoad);
     render();
   } catch (err) {
     console.error(err);
@@ -434,6 +645,25 @@ async function saveCompletedHide() {
     const config = await invoke("set_completed_hide_after_hours", { hours });
     state.config = config;
     await loadAll();
+  } catch (err) {
+    console.error(err);
+    alert(`保存失败：${String(err)}`);
+  }
+}
+
+async function saveFeishu() {
+  if (!invoke) return;
+  const enabled = !!(els.feishuEnabled && els.feishuEnabled.checked);
+  const webhook_url = (els.feishuWebhook && els.feishuWebhook.value ? els.feishuWebhook.value : "").trim();
+  if (enabled && !webhook_url) {
+    alert("开启飞书推送需要填写 Webhook URL");
+    return;
+  }
+  try {
+    // Tauri command args use camelCase on the JS side.
+    const config = await invoke("set_feishu_push", { enabled, webhookUrl: webhook_url });
+    state.config = config;
+    render();
   } catch (err) {
     console.error(err);
     alert(`保存失败：${String(err)}`);
@@ -517,6 +747,25 @@ function wireUi() {
     setTimeout(() => els.content.focus(), 0);
   });
 
+  if (els.pickImagesBtn) els.pickImagesBtn.addEventListener("click", pickImages);
+  if (els.clearImagesBtn) {
+    els.clearImagesBtn.addEventListener("click", () => {
+      state.formImages = [];
+      renderFormImages();
+    });
+  }
+  if (els.formImages) {
+    els.formImages.addEventListener("click", (e) => {
+      const target = e.target;
+      if (!(target instanceof HTMLElement)) return;
+      if (target.dataset.action !== "remove_image") return;
+      const idx = Number(target.dataset.idx);
+      if (Number.isNaN(idx)) return;
+      state.formImages = (state.formImages || []).filter((_, i) => i !== idx);
+      renderFormImages();
+    });
+  }
+
   els.closeAddBtn.addEventListener("click", () => closeBackdrop(els.addBackdrop));
   els.closeSettingsBtn.addEventListener("click", () => closeBackdrop(els.settingsBackdrop));
 
@@ -533,6 +782,7 @@ function wireUi() {
   els.savePathBtn.addEventListener("click", savePath);
   els.globalRepeat.addEventListener("change", toggleGlobalRepeat);
   els.saveCompletedHideBtn.addEventListener("click", saveCompletedHide);
+  if (els.saveFeishuBtn) els.saveFeishuBtn.addEventListener("click", saveFeishu);
 
   els.cardGrid.addEventListener("click", onCardAction);
   els.todayGrid.addEventListener("click", onCardAction);
@@ -584,6 +834,10 @@ async function bootstrap() {
     listen("toggle_today", () => {
       state.showToday = !state.showToday;
       render();
+    });
+
+    listen("notes_changed", () => {
+      loadAll();
     });
   }
 

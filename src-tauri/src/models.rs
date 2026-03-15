@@ -12,6 +12,8 @@ pub struct Note {
   pub status: String,
   pub priority: String,
   pub tags: Vec<String>,
+  #[serde(default)]
+  pub images: Vec<String>,
   pub snooze_until_ms: Option<i64>,
   pub last_reminded_at_ms: Option<i64>,
   pub completed_at_ms: Option<i64>
@@ -25,7 +27,9 @@ pub struct NoteInput {
   pub repeat_enabled: bool,
   pub repeat_interval_hours: i64,
   pub priority: String,
-  pub tags: Vec<String>
+  pub tags: Vec<String>,
+  #[serde(default)]
+  pub images: Vec<String>
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,7 +38,9 @@ pub struct Config {
   pub storage_path: String,
   pub global_repeat_enabled: bool,
   pub default_repeat_interval_hours: i64,
-  pub completed_hide_after_hours: i64
+  pub completed_hide_after_hours: i64,
+  pub feishu_push_enabled: bool,
+  pub feishu_webhook_url: String
 }
 
 impl Default for Config {
@@ -43,7 +49,9 @@ impl Default for Config {
       storage_path: String::new(),
       global_repeat_enabled: true,
       default_repeat_interval_hours: 5,
-      completed_hide_after_hours: 72
+      completed_hide_after_hours: 72,
+      feishu_push_enabled: false,
+      feishu_webhook_url: String::new()
     }
   }
 }
