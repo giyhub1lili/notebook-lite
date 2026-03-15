@@ -40,7 +40,10 @@ pub struct Config {
   pub default_repeat_interval_hours: i64,
   pub completed_hide_after_hours: i64,
   pub feishu_push_enabled: bool,
-  pub feishu_webhook_url: String
+  pub feishu_webhook_url: String,
+  #[serde(default)]
+  pub title_presets: Vec<String>,
+  pub default_title: String
 }
 
 impl Default for Config {
@@ -51,7 +54,9 @@ impl Default for Config {
       default_repeat_interval_hours: 5,
       completed_hide_after_hours: 72,
       feishu_push_enabled: false,
-      feishu_webhook_url: String::new()
+      feishu_webhook_url: String::new(),
+      title_presets: Vec::new(),
+      default_title: String::new()
     }
   }
 }

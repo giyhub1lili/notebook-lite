@@ -102,6 +102,10 @@ const els = {
   storagePath: document.getElementById("storagePath"),
   savePathBtn: document.getElementById("savePathBtn"),
   storageHint: document.getElementById("storageHint"),
+  titlePresets: document.getElementById("titlePresets"),
+  defaultTitle: document.getElementById("defaultTitle"),
+  saveTitlePresetsBtn: document.getElementById("saveTitlePresetsBtn"),
+  titlePresetList: document.getElementById("titlePresetList"),
   globalRepeat: document.getElementById("globalRepeat"),
   completedHideHours: document.getElementById("completedHideHours"),
   saveCompletedHideBtn: document.getElementById("saveCompletedHideBtn"),
@@ -290,7 +294,7 @@ function clearForm() {
   els.addTitle.textContent = "新增记录";
   els.saveBtn.textContent = "保存";
 
-  els.title.value = "";
+  els.title.value = (state.config && state.config.default_title) ? state.config.default_title : "";
   els.content.value = "";
   els.tags.value = "";
   els.priority.value = "medium";
@@ -455,6 +459,13 @@ function render() {
     els.completedHideHours.value = String(state.config.completed_hide_after_hours ?? 72);
     if (els.feishuEnabled) els.feishuEnabled.checked = !!state.config.feishu_push_enabled;
     if (els.feishuWebhook) els.feishuWebhook.value = state.config.feishu_webhook_url || "";
+
+    if (els.titlePresets) {
+      const presets = Array.isArray(state.config.title_presets) ? state.config.title_presets : [];
+      els.titlePresets.value = presets.join("\n");
+    }
+    if (els.defaultTitle) els.defaultTitle.value = state.config.default_title || "";
+    renderTitlePresets();
   }
 }
 
@@ -548,9 +559,10 @@ async function saveNote() {
     return;
   }
 
+  const title = els.title.value.trim();
   const content = els.content.value.trim();
-  if (!content) {
-    alert("请填写内容");
+  if (!title && !content) {
+    alert("请至少填写标题或内容");
     return;
   }
 
@@ -563,7 +575,7 @@ async function saveNote() {
   }
 
   const input = {
-    title: els.title.value.trim(),
+    title,
     content,
     due_at_ms: dueAtMs,
     priority: els.priority.value,
@@ -648,6 +660,54 @@ async function saveCompletedHide() {
   } catch (err) {
     console.error(err);
     alert(`保存失败：${String(err)}`);
+  }
+}
+
+function parseTitlePresets(text) {
+  // Accept either real newlines OR pasted literal "\n" sequences.
+  const normalized = String(text || "")
+    .replace(/\\r\\n/g, "\n")
+    .replace(/\\n/g, "\n")
+    .replace(/\\r/g, "\n");
+
+  const lines = normalized
+    .split(/\r?\n/)
+    .flatMap((line) => String(line).split(/[,\uFF0C]/g))
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+  return uniqStrings(lines);
+}
+
+function renderTitlePresets() {
+  if (!els.titlePresetList) return;
+  const presets = (state.config && Array.isArray(state.config.title_presets)) ? state.config.title_presets : [];
+  els.titlePresetList.innerHTML = "";
+  for (const t of presets) {
+    const opt = document.createElement("option");
+    opt.value = String(t);
+    els.titlePresetList.appendChild(opt);
+  }
+}
+
+async function saveTitlePresets() {
+  if (!invoke) return;
+  const presets = parseTitlePresets(els.titlePresets ? els.titlePresets.value : "");
+  const default_title = (els.defaultTitle ? els.defaultTitle.value : "").trim();
+  try {
+    const config = await invoke("set_title_presets", { presets, defaultTitle: default_title });
+    state.config = config;
+    render();
+  } catch (err) {
+    // Fallback if runtime uses snake_case mapping.
+    try {
+      const config = await invoke("set_title_presets", { presets, default_title });
+      state.config = config;
+      render();
+    } catch (err2) {
+      console.error(err2);
+      alert(`保存失败：${String(err2)}`);
+    }
   }
 }
 
@@ -782,6 +842,7 @@ function wireUi() {
   els.savePathBtn.addEventListener("click", savePath);
   els.globalRepeat.addEventListener("change", toggleGlobalRepeat);
   els.saveCompletedHideBtn.addEventListener("click", saveCompletedHide);
+  if (els.saveTitlePresetsBtn) els.saveTitlePresetsBtn.addEventListener("click", saveTitlePresets);
   if (els.saveFeishuBtn) els.saveFeishuBtn.addEventListener("click", saveFeishu);
 
   els.cardGrid.addEventListener("click", onCardAction);

@@ -18,13 +18,15 @@ use base64::Engine;
 use serde_json::json;
 use time::{OffsetDateTime, UtcOffset};
 use time::format_description::well_known::Rfc3339;
+use std::collections::HashSet;
 
 struct AppState {
   notes: Mutex<Vec<Note>>,
   config: Mutex<Config>,
   notes_path: Mutex<PathBuf>,
   config_path: PathBuf,
-  last_reminder: Mutex<Option<Note>>
+  last_reminder: Mutex<Option<Note>>,
+  hotkeys: Mutex<HotkeyInfo>
 }
 
 fn now_ms() -> i64 {
@@ -37,6 +39,25 @@ fn now_ms() -> i64 {
 const HOTKEY_TOGGLE_MAIN: &str = "Ctrl+Alt+N";
 const HOTKEY_OPEN_ADD: &str = "Ctrl+Alt+A";
 const HOTKEY_TOGGLE_TODAY: &str = "Ctrl+Alt+T";
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct HotkeyInfo {
+  toggle_main: String,
+  open_add: String,
+  toggle_today: String,
+  warning: String
+}
+
+impl Default for HotkeyInfo {
+  fn default() -> Self {
+    Self {
+      toggle_main: HOTKEY_TOGGLE_MAIN.to_string(),
+      open_add: HOTKEY_OPEN_ADD.to_string(),
+      toggle_today: HOTKEY_TOGGLE_TODAY.to_string(),
+      warning: String::new()
+    }
+  }
+}
 
 fn resolve_notes_path(config_path: &Path, config: &mut Config) -> PathBuf {
   if config.storage_path.trim().is_empty() {
@@ -67,6 +88,11 @@ fn is_writable_file_path(path: &Path) -> bool {
 #[tauri::command]
 fn get_config(state: State<AppState>) -> Config {
   state.config.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn get_hotkeys(state: State<AppState>) -> HotkeyInfo {
+  state.hotkeys.lock().unwrap().clone()
 }
 
 #[tauri::command]
@@ -295,6 +321,26 @@ fn set_feishu_push(enabled: bool, webhook_url: String, state: State<AppState>) -
   let mut config = state.config.lock().unwrap();
   config.feishu_push_enabled = enabled;
   config.feishu_webhook_url = webhook_url.trim().to_string();
+  save_config(&state.config_path, &config)?;
+  Ok(config.clone())
+}
+
+#[tauri::command]
+fn set_title_presets(presets: Vec<String>, default_title: String, state: State<AppState>) -> Result<Config, String> {
+  let mut config = state.config.lock().unwrap();
+  let mut out: Vec<String> = Vec::new();
+  let mut seen: HashSet<String> = HashSet::new();
+  for p in presets {
+    let t = p.trim();
+    if t.is_empty() {
+      continue;
+    }
+    if seen.insert(t.to_string()) {
+      out.push(t.to_string());
+    }
+  }
+  config.title_presets = out;
+  config.default_title = default_title.trim().to_string();
   save_config(&state.config_path, &config)?;
   Ok(config.clone())
 }
@@ -617,7 +663,8 @@ fn main() {
         config: Mutex::new(config),
         notes_path: Mutex::new(notes_path),
         config_path,
-        last_reminder: Mutex::new(None)
+        last_reminder: Mutex::new(None),
+        hotkeys: Mutex::new(HotkeyInfo::default())
       });
 
       let app_handle = app.handle();
@@ -690,47 +737,111 @@ fn main() {
       let app_handle = app.handle();
       let mut shortcuts = app.global_shortcut_manager();
 
-      let toggle_handle = app_handle.clone();
-      shortcuts
-        .register(HOTKEY_TOGGLE_MAIN, move || {
-          if let Some(win) = toggle_handle.get_window("main") {
-            let visible = win.is_visible().unwrap_or(true);
-            if visible {
-              let _ = win.hide();
-            } else {
+      let mut hotkey_info = HotkeyInfo::default();
+      let mut warnings: Vec<String> = Vec::new();
+
+      // Helper: RegisterHotKey can fail if another app already owns the combination.
+      // We fall back to Ctrl+Alt+Shift+* instead of aborting startup.
+      {
+        let candidates = [HOTKEY_TOGGLE_MAIN, "Ctrl+Alt+Shift+N"];
+        let mut ok = false;
+        for (i, key) in candidates.iter().enumerate() {
+          let handle = app_handle.clone();
+          let res = shortcuts.register(key, move || {
+            if let Some(win) = handle.get_window("main") {
+              let visible = win.is_visible().unwrap_or(true);
+              if visible {
+                let _ = win.hide();
+              } else {
+                let _ = win.show();
+                let _ = win.set_focus();
+              }
+            }
+          });
+          match res {
+            Ok(_) => {
+              hotkey_info.toggle_main = key.to_string();
+              ok = true;
+              break;
+            }
+            Err(e) => {
+              if i == candidates.len() - 1 {
+                warnings.push(format!("{} 注册失败：{}", key, e));
+              }
+            }
+          }
+        }
+        if !ok {
+          // keep default
+        }
+      }
+
+      {
+        let candidates = [HOTKEY_OPEN_ADD, "Ctrl+Alt+Shift+A"];
+        for (i, key) in candidates.iter().enumerate() {
+          let handle = app_handle.clone();
+          let res = shortcuts.register(key, move || {
+            if let Some(win) = handle.get_window("main") {
               let _ = win.show();
               let _ = win.set_focus();
             }
+            let _ = handle.emit_all("open_add", ());
+          });
+          match res {
+            Ok(_) => {
+              hotkey_info.open_add = key.to_string();
+              break;
+            }
+            Err(e) => {
+              if i == candidates.len() - 1 {
+                warnings.push(format!("{} 注册失败：{}", key, e));
+              }
+            }
           }
-        })
-        .map_err(|e| e.to_string())?;
+        }
+      }
 
-      let add_handle = app_handle.clone();
-      shortcuts
-        .register(HOTKEY_OPEN_ADD, move || {
-          if let Some(win) = add_handle.get_window("main") {
-            let _ = win.show();
-            let _ = win.set_focus();
+      {
+        let candidates = [HOTKEY_TOGGLE_TODAY, "Ctrl+Alt+Shift+T"];
+        for (i, key) in candidates.iter().enumerate() {
+          let handle = app_handle.clone();
+          let res = shortcuts.register(key, move || {
+            if let Some(win) = handle.get_window("main") {
+              let _ = win.show();
+              let _ = win.set_focus();
+            }
+            let _ = handle.emit_all("toggle_today", ());
+          });
+          match res {
+            Ok(_) => {
+              hotkey_info.toggle_today = key.to_string();
+              break;
+            }
+            Err(e) => {
+              if i == candidates.len() - 1 {
+                warnings.push(format!("{} 注册失败：{}", key, e));
+              }
+            }
           }
-          let _ = add_handle.emit_all("open_add", ());
-        })
-        .map_err(|e| e.to_string())?;
+        }
+      }
 
-      let today_handle = app_handle.clone();
-      shortcuts
-        .register(HOTKEY_TOGGLE_TODAY, move || {
-          if let Some(win) = today_handle.get_window("main") {
-            let _ = win.show();
-            let _ = win.set_focus();
-          }
-          let _ = today_handle.emit_all("toggle_today", ());
-        })
-        .map_err(|e| e.to_string())?;
+      if !warnings.is_empty() {
+        hotkey_info.warning = format!("快捷键注册部分失败（可能被其他软件占用）：{}", warnings.join("；"));
+      }
+
+      // Store for UI to show.
+      {
+        let state: State<AppState> = app_handle.state();
+        *state.hotkeys.lock().unwrap() = hotkey_info.clone();
+      }
+      let _ = app_handle.emit_all("hotkey_info", hotkey_info);
 
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
       get_config,
+      get_hotkeys,
       get_notes,
       get_last_reminder,
       get_notes_dir,
@@ -738,6 +849,7 @@ fn main() {
       set_global_repeat,
       set_completed_hide_after_hours,
       set_feishu_push,
+      set_title_presets,
       import_images,
       read_images_data_urls,
       add_note,

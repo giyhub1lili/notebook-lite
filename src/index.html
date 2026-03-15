@@ -73,7 +73,7 @@
       <div class="form-row">
         <div>
           <label for="title">标题</label>
-          <input id="title" type="text" placeholder="可选" />
+          <input id="title" type="text" list="titlePresetList" placeholder="可选（可从定量列表选择）" />
         </div>
         <div>
           <label for="priority">优先级</label>
@@ -154,6 +154,22 @@
           <button id="savePathBtn" class="btn">保存</button>
         </div>
         <div class="notice" id="storageHint"></div>
+      </div>
+
+      <div class="field">
+        <div class="panel-title" style="margin-bottom:6px;">标题定量（全局列表）</div>
+        <label for="titlePresets">标题列表（每行一个）</label>
+        <textarea id="titlePresets" placeholder="例如：&#10;工作&#10;学习&#10;生活"></textarea>
+        <div class="form-row">
+          <div>
+            <label for="defaultTitle">默认标题（新增记录时自动填入）</label>
+            <input id="defaultTitle" type="text" list="titlePresetList" placeholder="可从列表选择或自己输入" />
+          </div>
+          <div style="display:flex;align-items:flex-end;justify-content:flex-end;">
+            <button id="saveTitlePresetsBtn" class="btn">保存标题设置</button>
+          </div>
+        </div>
+        <datalist id="titlePresetList"></datalist>
       </div>
 
       <div class="field">
