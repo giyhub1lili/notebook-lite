@@ -13,7 +13,9 @@ uuid = { version = "1.6", features = ["v4"] }
 tauri = { version = "1.5", features = ["api-all"] }
 base64 = "0.22"
 ureq = { version = "2.12", features = ["json"] }
+reqwest = { version = "0.11", default-features = false, features = ["blocking", "json", "native-tls"] }
 time = { version = "0.3", features = ["formatting", "local-offset"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

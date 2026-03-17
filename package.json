@@ -5,7 +5,8 @@
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",
-    "build": "tauri build"
+    "build": "tauri build",
+    "test:siliconflow": "node scripts/test_siliconflow.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^1.5.9"

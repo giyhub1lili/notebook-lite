@@ -1,3 +1,5 @@
+import { buildSmartParseMessage, getSpeechRecognitionCtor, parseSmartInput } from "./smart-entry.mjs";
+
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -50,6 +52,7 @@ let listen = null;
 const state = {
   notes: [],
   config: null,
+  llmConfigPath: "",
   notesDir: "",
   tab: "all",
   priority: "all",
@@ -57,7 +60,20 @@ const state = {
   showToday: false,
   formImages: [],
   imageCache: new Map(),
-  _preloadingFormImages: false
+  _preloadingFormImages: false,
+  smartListening: false,
+  smartRecognition: null,
+  smartVoiceBaseText: "",
+  smartVoiceFinalText: "",
+  smartVoiceInterimText: "",
+  smartVoiceRestartTimer: null,
+  smartVoiceSilenceTimer: null,
+  smartVoiceShouldRestart: false,
+  smartVoiceManualStop: false,
+  smartVoicePendingApply: false,
+  smartVoiceStopReason: "",
+  smartParseRequestSeq: 0,
+  smartParsing: false
 };
 
 const els = {
@@ -83,6 +99,13 @@ const els = {
 
   settingsBackdrop: document.getElementById("settingsBackdrop"),
   closeSettingsBtn: document.getElementById("closeSettingsBtn"),
+
+  smartInput: document.getElementById("smartInput"),
+  applySmartBtn: document.getElementById("applySmartBtn"),
+  voiceSmartBtn: document.getElementById("voiceSmartBtn"),
+  smartLoading: document.getElementById("smartLoading"),
+  smartLoadingText: document.getElementById("smartLoadingText"),
+  smartHint: document.getElementById("smartHint"),
 
   title: document.getElementById("title"),
   content: document.getElementById("content"),
@@ -112,7 +135,15 @@ const els = {
 
   feishuEnabled: document.getElementById("feishuEnabled"),
   feishuWebhook: document.getElementById("feishuWebhook"),
-  saveFeishuBtn: document.getElementById("saveFeishuBtn")
+  saveFeishuBtn: document.getElementById("saveFeishuBtn"),
+
+  siliconflowEnabled: document.getElementById("siliconflowEnabled"),
+  siliconflowApiKey: document.getElementById("siliconflowApiKey"),
+  siliconflowBaseUrl: document.getElementById("siliconflowBaseUrl"),
+  siliconflowModel: document.getElementById("siliconflowModel"),
+  testSiliconflowBtn: document.getElementById("testSiliconflowBtn"),
+  saveSiliconflowBtn: document.getElementById("saveSiliconflowBtn"),
+  siliconflowHint: document.getElementById("siliconflowHint")
 };
 
 function nowMs() {
@@ -289,8 +320,380 @@ function ensureTimeOptions() {
   els.dueTime.value = "09:00";
 }
 
+function setDueTimeValue(value) {
+  if (!els.dueTime || !value) return;
+  ensureTimeOptions();
+  if (!Array.from(els.dueTime.options).some((o) => o.value === value)) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = value;
+    els.dueTime.appendChild(option);
+  }
+  els.dueTime.value = value;
+}
+
+function setSmartHint(message, tone = "muted") {
+  if (!els.smartHint) return;
+  els.smartHint.textContent = message || "";
+  els.smartHint.className = `notice smart-hint tone-${tone}`;
+}
+
+function setSmartParsing(active, text = "") {
+  state.smartParsing = !!active;
+  if (els.smartLoading) {
+    els.smartLoading.classList.toggle("is-hidden", !active);
+  }
+  if (els.smartLoadingText && text) {
+    els.smartLoadingText.textContent = text;
+  }
+  if (els.applySmartBtn) {
+    els.applySmartBtn.disabled = !!active;
+    els.applySmartBtn.textContent = active ? "识别中..." : "智能识别";
+  }
+}
+
+function normalizeFieldText(value) {
+  return String(value || "").trim();
+}
+
+function applyParsedFields(fields, source = "fallback") {
+  if (!fields) return;
+  const title = normalizeFieldText(fields.title);
+  const content = normalizeFieldText(fields.content);
+  const dueDate = normalizeFieldText(fields.due_date ?? fields.dueDate);
+  const dueTime = normalizeFieldText(fields.due_time ?? fields.dueTime);
+  const priority = normalizeFieldText(fields.priority);
+  const tags = Array.isArray(fields.tags) ? fields.tags : [];
+  const repeatEnabled = Object.prototype.hasOwnProperty.call(fields, "repeat_enabled")
+    ? fields.repeat_enabled
+    : fields.repeatEnabled;
+  const repeatHours = fields.repeat_interval_hours ?? fields.repeatHours;
+
+  if (title) els.title.value = title;
+  if (content || source === "llm") {
+    els.content.value = content;
+  }
+  if (dueDate) els.dueDate.value = dueDate;
+  if (dueTime) setDueTimeValue(dueTime);
+  if (priority) els.priority.value = priority;
+  if (tags.length) els.tags.value = mergeTagText(els.tags.value, tags);
+  if (typeof repeatEnabled === "boolean") {
+    els.repeatEnabled.checked = repeatEnabled;
+  }
+  if (Number.isFinite(Number(repeatHours)) && Number(repeatHours) > 0) {
+    els.repeatHours.value = String(Number(repeatHours));
+  }
+}
+
+function mergeTagText(existing, incoming) {
+  const current = String(existing || "")
+    .split(/[,\uFF0C]/g)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  return uniqStrings([...(incoming || []), ...current]).join(",");
+}
+
+function clearSmartVoiceTimers() {
+  if (state.smartVoiceRestartTimer) {
+    clearTimeout(state.smartVoiceRestartTimer);
+    state.smartVoiceRestartTimer = null;
+  }
+  if (state.smartVoiceSilenceTimer) {
+    clearTimeout(state.smartVoiceSilenceTimer);
+    state.smartVoiceSilenceTimer = null;
+  }
+}
+
+function currentSmartVoiceText() {
+  return [state.smartVoiceBaseText, state.smartVoiceFinalText, state.smartVoiceInterimText]
+    .map((x) => String(x || "").trim())
+    .filter(Boolean)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function renderSmartVoiceText() {
+  if (!els.smartInput) return;
+  const text = currentSmartVoiceText();
+  if (text) {
+    els.smartInput.value = text;
+  }
+}
+
+function resetSmartVoiceState() {
+  clearSmartVoiceTimers();
+  state.smartRecognition = null;
+  state.smartListening = false;
+  state.smartVoiceBaseText = "";
+  state.smartVoiceFinalText = "";
+  state.smartVoiceInterimText = "";
+  state.smartVoiceShouldRestart = false;
+  state.smartVoiceManualStop = false;
+  state.smartVoicePendingApply = false;
+  state.smartVoiceStopReason = "";
+}
+
+function armSmartVoiceSilenceTimer() {
+  if (!state.smartListening) return;
+  if (state.smartVoiceSilenceTimer) clearTimeout(state.smartVoiceSilenceTimer);
+  state.smartVoiceSilenceTimer = setTimeout(() => {
+    requestStopSmartVoice({
+      applyAfterStop: true,
+      reason: "长时间没有新的语音输入，已自动停止并开始智能识别。"
+    });
+  }, 12000);
+}
+
+function finalizeSmartVoiceSession() {
+  const shouldApply = state.smartVoicePendingApply;
+  const reason = state.smartVoiceStopReason;
+  const hasText = !!currentSmartVoiceText();
+  renderSmartVoiceText();
+  resetSmartVoiceState();
+  syncVoiceButton();
+
+  if (reason) {
+    setSmartHint(reason, shouldApply ? "active" : "warning");
+  } else if (shouldApply) {
+    setSmartHint("语音输入已结束，正在进行智能识别。", "active");
+  } else {
+    setSmartHint("语音输入已停止。", "muted");
+  }
+
+  if (shouldApply && hasText) {
+    Promise.resolve()
+      .then(() => applySmartInput())
+      .catch((err) => {
+        console.error(err);
+        setSmartHint(`语音识别后的智能解析失败：${String(err)}`, "warning");
+      });
+  }
+}
+
+function requestStopSmartVoice({ applyAfterStop = true, reason = "" } = {}) {
+  state.smartVoiceShouldRestart = false;
+  state.smartVoiceManualStop = true;
+  state.smartVoicePendingApply = applyAfterStop;
+  state.smartVoiceStopReason = reason;
+  clearSmartVoiceTimers();
+
+  if (!state.smartRecognition) {
+    finalizeSmartVoiceSession();
+    return;
+  }
+
+  try {
+    state.smartRecognition.stop();
+  } catch (_) {
+    finalizeSmartVoiceSession();
+  }
+}
+
+function resetSmartInput() {
+  if (state.smartListening || state.smartRecognition) {
+    requestStopSmartVoice({ applyAfterStop: false, reason: "" });
+  }
+  resetSmartVoiceState();
+  if (els.smartInput) els.smartInput.value = "";
+  setSmartHint("先写一句话，或直接点“语音输入”，系统会自动识别时间、优先级、标签和重复提醒。");
+  syncVoiceButton();
+}
+
+function translateSpeechError(code) {
+  const map = {
+    "aborted": "已取消语音识别",
+    "audio-capture": "没有检测到可用麦克风",
+    "network": "语音识别服务暂时不可用",
+    "not-allowed": "没有麦克风权限",
+    "service-not-allowed": "当前环境禁止使用语音识别",
+    "no-speech": "没有听到有效语音"
+  };
+  return map[code] || code || "未知错误";
+}
+
+function syncVoiceButton() {
+  if (!els.voiceSmartBtn) return;
+  const supported = !!getSpeechRecognitionCtor(window);
+  if (!supported) {
+    els.voiceSmartBtn.disabled = true;
+    els.voiceSmartBtn.textContent = "语音不可用";
+    els.voiceSmartBtn.title = "当前运行环境不支持语音识别";
+    els.voiceSmartBtn.classList.remove("active");
+    return;
+  }
+
+  els.voiceSmartBtn.disabled = false;
+  if (state.smartListening) {
+    els.voiceSmartBtn.textContent = "结束并解析";
+    els.voiceSmartBtn.title = "点击停止录音并开始智能识别";
+    els.voiceSmartBtn.classList.add("active");
+  } else {
+    els.voiceSmartBtn.textContent = "语音输入";
+    els.voiceSmartBtn.title = "点击后开始说话";
+    els.voiceSmartBtn.classList.remove("active");
+  }
+}
+
+async function applySmartInput() {
+  const text = (els.smartInput && els.smartInput.value ? els.smartInput.value : "").trim();
+  if (!text) {
+    setSmartHint("请先输入一句话，再进行智能识别。", "warning");
+    return;
+  }
+
+  const result = parseSmartInput(text, new Date());
+  const hasLocal = !!(result && result.ok);
+  if (hasLocal) {
+    applyParsedFields(result.fields, "fallback");
+    setSmartHint(
+      `${buildSmartParseMessage(result)}；正在尝试用硅基流动进一步优化...`,
+      invoke ? "active" : "warning"
+    );
+  } else {
+    setSmartHint("本地基础解析也没识别到明确字段，正在尝试硅基流动...", invoke ? "active" : "warning");
+  }
+
+  if (!invoke) {
+    if (!hasLocal) {
+      setSmartHint("当前环境无法调用后端智能解析，请手动补充字段。", "warning");
+    }
+    return;
+  }
+
+  const requestSeq = ++state.smartParseRequestSeq;
+  const sourceText = text;
+  setSmartParsing(true, "正在尝试用硅基流动优化解析...");
+
+  try {
+    const response = await invoke("smart_parse_text", { text: sourceText });
+    if (requestSeq !== state.smartParseRequestSeq) return;
+    if ((els.smartInput && els.smartInput.value ? els.smartInput.value : "").trim() !== sourceText) return;
+    if (response && response.ok && response.fields) {
+      applyParsedFields(response.fields, "llm");
+      setSmartHint(response.message || "已使用硅基流动完成智能解析。", "success");
+      return;
+    }
+  } catch (err) {
+    console.warn("smart_parse_text failed after local parse", err);
+    if (requestSeq !== state.smartParseRequestSeq) return;
+    const prefix = hasLocal ? "已先完成本地基础解析；" : "";
+    if (hasLocal) {
+      setSmartHint(`${prefix}${String(err)}`, "warning");
+    } else {
+      setSmartHint(`硅基流动解析失败，且本地基础解析也没有拿到足够结果：${String(err)}`, "warning");
+    }
+    return;
+  } finally {
+    if (requestSeq === state.smartParseRequestSeq) {
+      setSmartParsing(false);
+    }
+  }
+
+  if (!hasLocal) {
+    setSmartHint("未拿到可用解析结果，请手动补充字段。", "warning");
+  }
+}
+
+function toggleSmartVoiceInput() {
+  const SpeechCtor = getSpeechRecognitionCtor(window);
+  if (!SpeechCtor) {
+    setSmartHint("当前环境不支持语音识别，请直接输入一句话后点击“智能识别”。", "warning");
+    syncVoiceButton();
+    return;
+  }
+
+  if (state.smartListening && state.smartRecognition) {
+    requestStopSmartVoice({
+      applyAfterStop: true,
+      reason: "已停止语音输入，正在进行智能识别。"
+    });
+    return;
+  }
+
+  resetSmartVoiceState();
+  state.smartListening = true;
+  state.smartVoiceShouldRestart = true;
+  state.smartVoiceBaseText = (els.smartInput && els.smartInput.value ? els.smartInput.value : "").trim();
+  syncVoiceButton();
+  setSmartHint("正在准备语音输入，你可以连续说话，停顿一小会也不会立刻结束。", "active");
+
+  const startRecognition = () => {
+    if (!state.smartListening || !state.smartVoiceShouldRestart) return;
+
+    const recognition = new SpeechCtor();
+    state.smartRecognition = recognition;
+    recognition.lang = "zh-CN";
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+
+    recognition.onstart = () => {
+      state.smartListening = true;
+      syncVoiceButton();
+      armSmartVoiceSilenceTimer();
+      setSmartHint("正在听你说话，可以连续说，完成后点一次“停止语音”即可解析。", "active");
+    };
+
+    recognition.onresult = (event) => {
+      let interim = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const result = event.results[i];
+        const text = result && result[0] && result[0].transcript ? result[0].transcript : "";
+        if (!text) continue;
+        if (result.isFinal) {
+          state.smartVoiceFinalText = `${state.smartVoiceFinalText} ${text}`.trim();
+        } else {
+          interim += ` ${text}`;
+        }
+      }
+      state.smartVoiceInterimText = interim.trim();
+      renderSmartVoiceText();
+      armSmartVoiceSilenceTimer();
+    };
+
+    recognition.onerror = (event) => {
+      const code = event && event.error ? event.error : "";
+      if (code === "aborted" && state.smartVoiceManualStop) {
+        return;
+      }
+      if (code === "no-speech" && state.smartListening && !state.smartVoiceManualStop) {
+        setSmartHint("暂时没有听到语音，继续等待中...", "active");
+        armSmartVoiceSilenceTimer();
+        return;
+      }
+      state.smartVoiceShouldRestart = false;
+      state.smartVoicePendingApply = false;
+      state.smartVoiceStopReason = `语音识别失败：${translateSpeechError(code)}`;
+    };
+
+    recognition.onend = () => {
+      state.smartRecognition = null;
+      if (state.smartListening && state.smartVoiceShouldRestart && !state.smartVoiceManualStop) {
+        state.smartVoiceRestartTimer = setTimeout(() => {
+          startRecognition();
+        }, 280);
+        return;
+      }
+      finalizeSmartVoiceSession();
+    };
+
+    try {
+      recognition.start();
+    } catch (err) {
+      state.smartVoiceShouldRestart = false;
+      state.smartVoicePendingApply = false;
+      state.smartVoiceStopReason = `语音识别启动失败：${String(err)}`;
+      finalizeSmartVoiceSession();
+    }
+  };
+
+  startRecognition();
+}
+
 function clearForm() {
   state.editingId = null;
+  resetSmartInput();
   els.addTitle.textContent = "新增记录";
   els.saveBtn.textContent = "保存";
 
@@ -305,12 +708,13 @@ function clearForm() {
 
   const today = new Date();
   els.dueDate.value = `${today.getFullYear()}-${pad2(today.getMonth() + 1)}-${pad2(today.getDate())}`;
-  ensureTimeOptions();
-  els.dueTime.value = `${pad2(today.getHours())}:${pad2(Math.floor(today.getMinutes() / 5) * 5)}`;
+  setDueTimeValue(`${pad2(today.getHours())}:${pad2(Math.floor(today.getMinutes() / 5) * 5)}`);
 }
 
 function setFormFromNote(note) {
   state.editingId = note.id;
+  resetSmartInput();
+  setSmartHint("编辑时也可以先输入一句话重新改写字段，再手动微调。");
   els.addTitle.textContent = "修改记录";
   els.saveBtn.textContent = "保存修改";
 
@@ -325,13 +729,7 @@ function setFormFromNote(note) {
 
   const due = new Date(note.due_at_ms);
   els.dueDate.value = `${due.getFullYear()}-${pad2(due.getMonth() + 1)}-${pad2(due.getDate())}`;
-  ensureTimeOptions();
-  els.dueTime.value = `${pad2(due.getHours())}:${pad2(due.getMinutes())}`;
-  if (!Array.from(els.dueTime.options).some((o) => o.value === els.dueTime.value)) {
-    // If minutes is not on 5-min grid, snap.
-    const snapped = `${pad2(due.getHours())}:${pad2(Math.floor(due.getMinutes() / 5) * 5)}`;
-    els.dueTime.value = snapped;
-  }
+  setDueTimeValue(`${pad2(due.getHours())}:${pad2(due.getMinutes())}`);
 }
 
 function renderFormImages() {
@@ -459,6 +857,14 @@ function render() {
     els.completedHideHours.value = String(state.config.completed_hide_after_hours ?? 72);
     if (els.feishuEnabled) els.feishuEnabled.checked = !!state.config.feishu_push_enabled;
     if (els.feishuWebhook) els.feishuWebhook.value = state.config.feishu_webhook_url || "";
+    if (els.siliconflowEnabled) els.siliconflowEnabled.checked = !!state.config.siliconflow_enabled;
+    if (els.siliconflowApiKey) els.siliconflowApiKey.value = state.config.siliconflow_api_key || "";
+    if (els.siliconflowBaseUrl) els.siliconflowBaseUrl.value = state.config.siliconflow_base_url || "https://api.siliconflow.cn/v1";
+    if (els.siliconflowModel) els.siliconflowModel.value = state.config.siliconflow_model || "";
+    if (els.siliconflowHint) {
+      const path = state.llmConfigPath || "llm.local.json";
+      els.siliconflowHint.textContent = `当前 LLM 配置文件：${path}。你只需要在这里填写并点击“保存硅基流动设置”，应用会自动写入这个文件。`;
+    }
 
     if (els.titlePresets) {
       const presets = Array.isArray(state.config.title_presets) ? state.config.title_presets : [];
@@ -475,14 +881,16 @@ async function loadAll() {
     return;
   }
   try {
-    const [notes, config, notesDir] = await Promise.all([
+    const [notes, config, notesDir, llmConfigPath] = await Promise.all([
       invoke("get_notes"),
       invoke("get_config"),
-      invoke("get_notes_dir")
+      invoke("get_notes_dir"),
+      invoke("get_llm_config_path")
     ]);
     state.notes = notes || [];
     state.config = config || null;
     state.notesDir = notesDir || "";
+    state.llmConfigPath = llmConfigPath || "";
     els.tauriHint.textContent = "";
     render();
     // Preload images so thumbnails work even if convertFileSrc is blocked by CSP/protocol quirks.
@@ -730,6 +1138,61 @@ async function saveFeishu() {
   }
 }
 
+async function saveSiliconflow() {
+  if (!invoke) return;
+  const enabled = !!(els.siliconflowEnabled && els.siliconflowEnabled.checked);
+  const apiKey = (els.siliconflowApiKey && els.siliconflowApiKey.value ? els.siliconflowApiKey.value : "").trim();
+  const baseUrl = (els.siliconflowBaseUrl && els.siliconflowBaseUrl.value ? els.siliconflowBaseUrl.value : "").trim();
+  const model = (els.siliconflowModel && els.siliconflowModel.value ? els.siliconflowModel.value : "").trim();
+
+  if (enabled && !apiKey) {
+    alert("启用硅基流动智能解析时，请先填写 API Key。");
+    return;
+  }
+  if (enabled && !model) {
+    alert("启用硅基流动智能解析时，请先填写模型名称。");
+    return;
+  }
+
+  try {
+    const config = await invoke("set_siliconflow_config", {
+      enabled,
+      apiKey,
+      baseUrl,
+      model
+    });
+    state.config = config;
+    render();
+    const path = state.llmConfigPath || "llm.local.json";
+    setSmartHint(
+      enabled
+        ? `硅基流动设置已保存到 ${path}，后续智能识别会优先走 LLM。`
+        : `已关闭硅基流动智能解析，配置文件仍保留在 ${path}，智能识别将退回本地基础解析。`,
+      enabled ? "success" : "warning"
+    );
+  } catch (err) {
+    console.error(err);
+    alert(`保存硅基流动设置失败：${String(err)}`);
+  }
+}
+
+async function testSiliconflow() {
+  if (!invoke) return;
+  try {
+    const message = await invoke("test_siliconflow_connection");
+    if (els.siliconflowHint) {
+      els.siliconflowHint.textContent = message;
+    }
+    setSmartHint(message, "success");
+  } catch (err) {
+    const message = `硅基流动连接测试失败：${String(err)}`;
+    if (els.siliconflowHint) {
+      els.siliconflowHint.textContent = message;
+    }
+    setSmartHint(message, "warning");
+  }
+}
+
 async function completeNote(id) {
   if (!invoke) return;
   try {
@@ -766,7 +1229,7 @@ function onCardAction(e) {
     if (!note) return;
     setFormFromNote(note);
     openBackdrop(els.addBackdrop);
-    setTimeout(() => els.content.focus(), 0);
+    setTimeout(() => (els.smartInput || els.content).focus(), 0);
   }
 }
 
@@ -804,8 +1267,19 @@ function wireUi() {
   els.openAddBtn.addEventListener("click", () => {
     clearForm();
     openBackdrop(els.addBackdrop);
-    setTimeout(() => els.content.focus(), 0);
+    setTimeout(() => (els.smartInput || els.content).focus(), 0);
   });
+
+  if (els.applySmartBtn) els.applySmartBtn.addEventListener("click", applySmartInput);
+  if (els.voiceSmartBtn) els.voiceSmartBtn.addEventListener("click", toggleSmartVoiceInput);
+  if (els.smartInput) {
+    els.smartInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        applySmartInput();
+      }
+    });
+  }
 
   if (els.pickImagesBtn) els.pickImagesBtn.addEventListener("click", pickImages);
   if (els.clearImagesBtn) {
@@ -844,6 +1318,8 @@ function wireUi() {
   els.saveCompletedHideBtn.addEventListener("click", saveCompletedHide);
   if (els.saveTitlePresetsBtn) els.saveTitlePresetsBtn.addEventListener("click", saveTitlePresets);
   if (els.saveFeishuBtn) els.saveFeishuBtn.addEventListener("click", saveFeishu);
+  if (els.testSiliconflowBtn) els.testSiliconflowBtn.addEventListener("click", testSiliconflow);
+  if (els.saveSiliconflowBtn) els.saveSiliconflowBtn.addEventListener("click", saveSiliconflow);
 
   els.cardGrid.addEventListener("click", onCardAction);
   els.todayGrid.addEventListener("click", onCardAction);
@@ -862,6 +1338,7 @@ async function bootstrap() {
   ensureTimeOptions();
   wireUi();
   clearForm();
+  syncVoiceButton();
 
   for (let i = 0; i < 40; i++) {
     if (getTauri()) break;
@@ -889,7 +1366,7 @@ async function bootstrap() {
     listen("open_add", () => {
       clearForm();
       openBackdrop(els.addBackdrop);
-      setTimeout(() => els.content.focus(), 0);
+      setTimeout(() => (els.smartInput || els.content).focus(), 0);
     });
 
     listen("toggle_today", () => {

@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
@@ -68,6 +68,25 @@
       <div class="modal-head">
         <div class="modal-title" id="addTitle">新增记录</div>
         <button id="closeAddBtn" class="btn ghost">关闭</button>
+      </div>
+
+      <div class="field smart-field">
+        <div class="row smart-head">
+          <div>
+            <label for="smartInput">智能录入</label>
+            <div class="notice">先输入一句话，或直接语音输入。例如：明天下午3点提醒我准备面试题 #面试 高优先级 每2小时提醒。语音输入支持连续说话，结束时再统一解析。</div>
+          </div>
+          <div class="row-actions">
+            <button id="applySmartBtn" class="btn" type="button">智能识别</button>
+            <button id="voiceSmartBtn" class="btn ghost" type="button">语音输入</button>
+          </div>
+        </div>
+        <textarea id="smartInput" class="smart-input" placeholder="一句话描述要做的事、时间、优先级、标签、重复提醒..."></textarea>
+        <div id="smartLoading" class="smart-loading is-hidden" aria-live="polite">
+          <span class="smart-spinner" aria-hidden="true"></span>
+          <span id="smartLoadingText">正在尝试用llm优化解析...</span>
+        </div>
+        <div id="smartHint" class="notice smart-hint">先写一句话，或直接点“语音输入”，系统会自动识别时间、优先级、标签和重复提醒。</div>
       </div>
 
       <div class="form-row">
@@ -203,6 +222,36 @@
           建议在飞书机器人安全设置里使用“关键词”，关键词填 <code>NotebookLite</code>（本应用消息会包含该词）。
           请妥善保管 Webhook，不要上传到公开仓库。
         </div>
+      </div>
+
+      <div class="field">
+        <div class="panel-title" style="margin-bottom:6px;">智能解析</div>
+        <div class="inline" style="padding-top:6px;">
+          <input id="siliconflowEnabled" type="checkbox" />
+          <label for="siliconflowEnabled">启用 LLM 智能录入</label>
+        </div>
+        <label for="siliconflowApiKey">API Key</label>
+        <input id="siliconflowApiKey" type="password" placeholder="sk-..." />
+        <div class="form-row">
+          <div>
+            <label for="siliconflowBaseUrl">Base URL</label>
+            <input id="siliconflowBaseUrl" type="text" placeholder="https://api.siliconflow.cn/v1" />
+          </div>
+          <div>
+            <label for="siliconflowModel">模型</label>
+            <input id="siliconflowModel" type="text" placeholder="例如：Qwen/Qwen3.5-4B" />
+          </div>
+        </div>
+        <div class="row" style="margin-top:10px;">
+          <div class="notice">
+            智能录入会优先把一句话发给llm做结构化解析；若未配置或请求失败，会退回到本地基础解析。这里保存后会自动写入单独的 LLM 配置文件。
+          </div>
+          <div class="row-actions">
+            <button id="testSiliconflowBtn" class="btn ghost" type="button">测试连接</button>
+            <button id="saveSiliconflowBtn" class="btn" type="button">保存硅基流动设置</button>
+          </div>
+        </div>
+        <div id="siliconflowHint" class="notice"></div>
       </div>
     </div>
   </div>

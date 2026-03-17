@@ -1,0 +1,6 @@
+{
+  "siliconflow_enabled": true,
+  "siliconflow_api_key": "sk-your-api-key",
+  "siliconflow_base_url": "https://api.siliconflow.cn/v1",
+  "siliconflow_model": "Qwen/Qwen3.5-4B"
+}

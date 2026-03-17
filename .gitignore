@@ -2,3 +2,4 @@
 /src-tauri/target/
 /dist/
 .DS_Store
+/llm.local.json

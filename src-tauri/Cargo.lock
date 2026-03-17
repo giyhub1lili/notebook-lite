@@ -2280,6 +2280,7 @@ name = "notebook-lite"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "reqwest",
  "serde",
  "serde_json",
  "tauri",
@@ -2287,6 +2288,7 @@ dependencies = [
  "time",
  "ureq",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
